@@ -23,12 +23,18 @@ def main():
     if not password or password != confirm:
         raise SystemExit("Error: passwords do not match or are empty.")
 
+    now = int(time.time())
+    con.execute("INSERT OR IGNORE INTO companies (id, name, created_at) VALUES (1, 'Default Company', ?)", (now,))
+    con.execute(
+        "INSERT OR IGNORE INTO datacenters (id, company_id, name, location) VALUES (1, 1, 'Default Datacenter', 'local')"
+    )
+
     secret = generate_totp_secret()
     pw_hash = hash_password(password)
     con.execute(
-        "INSERT OR REPLACE INTO users (username, password_hash, totp_secret, role, enabled, created_at) "
-        "VALUES (?, ?, ?, 'admin', 1, ?)",
-        (args.admin, pw_hash, secret, int(time.time())),
+        "INSERT OR REPLACE INTO users (username, password_hash, totp_secret, role, company_id, enabled, created_at) "
+        "VALUES (?, ?, ?, 'admin', 1, 1, ?)",
+        (args.admin, pw_hash, secret, now),
     )
     con.commit()
     con.close()
