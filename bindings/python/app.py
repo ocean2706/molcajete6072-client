@@ -5,10 +5,12 @@ import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from auth import generate_totp_secret, hash_password, init_db, totp_uri, verify_password, verify_totp
+from recording import RecordingWriter, get_recording_path, list_recordings
 
 DAEMON_HOST = os.getenv("MOLCAJETE_DAEMON_HOST", "127.0.0.1")
 DAEMON_PORT = int(os.getenv("MOLCAJETE_DAEMON_PORT", "4822"))
@@ -102,6 +104,7 @@ async def websocket_tunnel(ws: WebSocket, token: str | None = Query(default=None
     sess = SESSIONS[token]
     await ws.accept()
     reader, writer = await asyncio.open_connection(DAEMON_HOST, DAEMON_PORT)
+    rec = RecordingWriter(f"{sess['username']}-{int(time.time())}")
 
     con = init_db(DB_PATH)
     con.execute(
@@ -126,11 +129,14 @@ async def websocket_tunnel(ws: WebSocket, token: str | None = Query(default=None
                 chunk = await reader.read(4096)
                 if not chunk:
                     break
-                await ws.send_text(chunk.decode("utf-8", errors="replace"))
+                text = chunk.decode("utf-8", errors="replace")
+                rec.write(text)
+                await ws.send_text(text)
         except Exception:
             pass
 
     await asyncio.gather(ws_to_daemon(), daemon_to_ws())
+    rec.close()
     writer.close()
 
 
@@ -321,6 +327,19 @@ def connection_history(_: dict = Depends(require_admin)):
     ).fetchall()
     con.close()
     return [{"id": r[0], "user_id": r[1], "action": r[2], "detail": r[3], "created_at": r[4]} for r in rows]
+
+
+@app.get("/api/session/data/sqlite/history/recordings")
+def history_recordings(_: dict = Depends(require_admin)):
+    return list_recordings()
+
+
+@app.get("/api/session/data/sqlite/history/recordings/{session_id}")
+def get_recording(session_id: str, _: dict = Depends(require_admin)):
+    p = get_recording_path(session_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="Recording not found")
+    return FileResponse(p, media_type="application/octet-stream", filename=p.name)
 
 
 app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
