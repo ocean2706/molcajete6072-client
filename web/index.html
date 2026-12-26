@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Molcajete Client</title>
+</head>
+<body>
+  <h1>Molcajete Web Client</h1>
+  <button id="connectBtn">Connect (RDP handshake)</button>
+  <pre id="log"></pre>
+  <script type="module">
+    import { MolcajeteClient } from './molcajete-client.js';
+    const log = (msg) => {
+      document.getElementById('log').textContent += msg + '\n';
+    };
+    document.getElementById('connectBtn').onclick = () => {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const client = new MolcajeteClient(`${proto}//${location.host}/websocket-tunnel`);
+      client.onInstruction = (inst) => log(`RECV: ${inst.opcode} ${JSON.stringify(inst.args)}`);
+      client.connect('rdp');
+      log('Connecting...');
+    };
+  </script>
+</body>
+</html>
