@@ -29,7 +29,33 @@ CREATE TABLE IF NOT EXISTS connections (
     protocol TEXT NOT NULL,
     host TEXT NOT NULL,
     port INTEGER NOT NULL,
+    group_id INTEGER REFERENCES connection_groups(id),
     owner_id INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS user_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_group_members (
+    group_id INTEGER REFERENCES user_groups(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS connection_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    parent_id INTEGER REFERENCES connection_groups(id)
+);
+
+CREATE TABLE IF NOT EXISTS permissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    group_id INTEGER REFERENCES user_groups(id) ON DELETE CASCADE,
+    connection_id INTEGER REFERENCES connections(id) ON DELETE CASCADE,
+    permission TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (

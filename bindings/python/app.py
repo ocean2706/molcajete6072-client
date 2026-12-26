@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, W
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from auth import init_db, verify_password, verify_totp
+from auth import generate_totp_secret, hash_password, init_db, totp_uri, verify_password, verify_totp
 
 DAEMON_HOST = os.getenv("MOLCAJETE_DAEMON_HOST", "127.0.0.1")
 DAEMON_PORT = int(os.getenv("MOLCAJETE_DAEMON_PORT", "4822"))
@@ -126,6 +126,133 @@ async def websocket_tunnel(ws: WebSocket, token: str | None = Query(default=None
 
     await asyncio.gather(ws_to_daemon(), daemon_to_ws())
     writer.close()
+
+
+def require_admin(sess: dict = Depends(get_session)) -> dict:
+    if sess.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin privileges required")
+    return sess
+
+
+class UserCreate(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+
+
+class ConnectionCreate(BaseModel):
+    name: str
+    protocol: str
+    host: str
+    port: int
+    group_id: int | None = None
+
+
+class GroupCreate(BaseModel):
+    name: str
+
+
+@app.get("/api/session/data/sqlite/users")
+def list_users(_: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    rows = con.execute("SELECT id, username, role, enabled, created_at FROM users").fetchall()
+    con.close()
+    return {r[1]: {"id": r[0], "username": r[1], "role": r[2], "enabled": bool(r[3]), "created_at": r[4]} for r in rows}
+
+
+@app.post("/api/session/data/sqlite/users")
+def create_user(req: UserCreate, _: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    secret = generate_totp_secret()
+    con.execute(
+        "INSERT INTO users (username, password_hash, totp_secret, role, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)",
+        (req.username, hash_password(req.password), secret, req.role, int(time.time())),
+    )
+    con.commit()
+    con.close()
+    return {"username": req.username, "role": req.role, "totp_uri": totp_uri(req.username, secret)}
+
+
+@app.delete("/api/session/data/sqlite/users/{username}")
+def delete_user(username: str, _: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    con.execute("DELETE FROM users WHERE username = ?", (username,))
+    con.commit()
+    con.close()
+    return {"deleted": username}
+
+
+@app.post("/api/session/data/sqlite/connections")
+def create_connection(req: ConnectionCreate, sess: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    cur = con.execute(
+        "INSERT INTO connections (name, protocol, host, port, group_id, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (req.name, req.protocol, req.host, req.port, req.group_id, sess["user_id"]),
+    )
+    con.commit()
+    cid = cur.lastrowid
+    con.close()
+    return {"identifier": str(cid), "name": req.name, "protocol": req.protocol, "host": req.host, "port": req.port}
+
+
+@app.delete("/api/session/data/sqlite/connections/{conn_id}")
+def delete_connection(conn_id: int, _: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    con.execute("DELETE FROM connections WHERE id = ?", (conn_id,))
+    con.commit()
+    con.close()
+    return {"deleted": conn_id}
+
+
+@app.get("/api/session/data/sqlite/userGroups")
+def list_user_groups(_: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    rows = con.execute("SELECT id, name FROM user_groups").fetchall()
+    con.close()
+    return {r[1]: {"id": r[0], "name": r[1]} for r in rows}
+
+
+@app.post("/api/session/data/sqlite/userGroups")
+def create_user_group(req: GroupCreate, _: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    cur = con.execute("INSERT INTO user_groups (name) VALUES (?)", (req.name,))
+    con.commit()
+    gid = cur.lastrowid
+    con.close()
+    return {"id": gid, "name": req.name}
+
+
+@app.get("/api/session/data/sqlite/connectionGroups")
+def list_connection_groups(_: dict = Depends(get_session)):
+    con = init_db(DB_PATH)
+    rows = con.execute("SELECT id, name, parent_id FROM connection_groups").fetchall()
+    con.close()
+    return {str(r[0]): {"identifier": str(r[0]), "name": r[1], "parent_id": r[2]} for r in rows}
+
+
+@app.post("/api/session/data/sqlite/connectionGroups")
+def create_connection_group(req: GroupCreate, _: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    cur = con.execute("INSERT INTO connection_groups (name) VALUES (?)", (req.name,))
+    con.commit()
+    gid = cur.lastrowid
+    con.close()
+    return {"identifier": str(gid), "name": req.name}
+
+
+@app.get("/api/session/data/sqlite/activeConnections")
+def active_connections(_: dict = Depends(require_admin)):
+    return {k: v for k, v in SESSIONS.items()}
+
+
+@app.get("/api/session/data/sqlite/history/connections")
+def connection_history(_: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    rows = con.execute(
+        "SELECT id, user_id, action, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 200"
+    ).fetchall()
+    con.close()
+    return [{"id": r[0], "user_id": r[1], "action": r[2], "detail": r[3], "created_at": r[4]} for r in rows]
 
 
 app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")
