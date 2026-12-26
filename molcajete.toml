@@ -1,0 +1,20 @@
+# Molcajete — Unified Configuration
+
+[client]
+# Public/user-facing Web UI URL
+web_ui_url = "https://molcajete.local:8443"
+listen_addr = "0.0.0.0:8443"
+
+[management]
+# Separated administrative & audit/OTAP management interface
+management_url = "https://admin.molcajete.local:9443"
+listen_addr = "127.0.0.1:9443"
+
+[daemon]
+# Connection to molcajete6072-server (guacd replacement)
+bind_addr = "127.0.0.1:4822"
+
+[idgate]
+# molcajete6072-idgate: OTAP, credential rotation (AD/FreeIPA/LDAP/swarms), RBAC/GPO, Central CA
+enabled = false
+endpoint_url = "http://127.0.0.1:9500"
