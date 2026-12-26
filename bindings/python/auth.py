@@ -13,12 +13,26 @@ from urllib.parse import quote
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 
+CREATE TABLE IF NOT EXISTS companies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS datacenters (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    location TEXT
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     totp_secret TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',
+    company_id INTEGER REFERENCES companies(id),
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
 );
@@ -29,6 +43,7 @@ CREATE TABLE IF NOT EXISTS connections (
     protocol TEXT NOT NULL,
     host TEXT NOT NULL,
     port INTEGER NOT NULL,
+    datacenter_id INTEGER REFERENCES datacenters(id),
     group_id INTEGER REFERENCES connection_groups(id),
     owner_id INTEGER REFERENCES users(id)
 );

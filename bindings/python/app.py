@@ -36,7 +36,7 @@ def get_session(authorization: str | None = Header(default=None), token: str | N
 def login(req: LoginRequest):
     con = init_db(DB_PATH)
     row = con.execute(
-        "SELECT id, username, password_hash, totp_secret, role, enabled FROM users WHERE username = ?",
+        "SELECT id, username, password_hash, totp_secret, role, enabled, company_id FROM users WHERE username = ?",
         (req.username,),
     ).fetchone()
     if not row or not row[5] or not verify_password(req.password, row[2]) or not verify_totp(row[3], req.totp):
@@ -44,7 +44,13 @@ def login(req: LoginRequest):
         raise HTTPException(status_code=403, detail="Invalid credentials or TOTP")
 
     token = secrets.token_urlsafe(32)
-    SESSIONS[token] = {"user_id": row[0], "username": row[1], "role": row[4], "created_at": int(time.time())}
+    SESSIONS[token] = {
+        "user_id": row[0],
+        "username": row[1],
+        "role": row[4],
+        "company_id": row[6],
+        "created_at": int(time.time()),
+    }
     con.execute(
         "INSERT INTO audit_log (user_id, action, detail, created_at) VALUES (?, 'login', ?, ?)",
         (row[0], f"role={row[4]}", int(time.time())),
@@ -129,9 +135,71 @@ async def websocket_tunnel(ws: WebSocket, token: str | None = Query(default=None
 
 
 def require_admin(sess: dict = Depends(get_session)) -> dict:
-    if sess.get("role") != "admin":
+    if sess.get("role") not in ("admin", "company_admin"):
         raise HTTPException(status_code=403, detail="Admin privileges required")
     return sess
+
+
+class CompanyCreate(BaseModel):
+    name: str
+
+
+class DatacenterCreate(BaseModel):
+    company_id: int
+    name: str
+    location: str | None = None
+
+
+@app.get("/api/session/data/sqlite/companies")
+def list_companies(sess: dict = Depends(require_admin)):
+    con = init_db(DB_PATH)
+    if sess["role"] == "admin":
+        rows = con.execute("SELECT id, name, created_at FROM companies").fetchall()
+    else:
+        rows = con.execute("SELECT id, name, created_at FROM companies WHERE id = ?", (sess.get("company_id"),)).fetchall()
+    con.close()
+    return {str(r[0]): {"id": r[0], "name": r[1], "created_at": r[2]} for r in rows}
+
+
+@app.post("/api/session/data/sqlite/companies")
+def create_company(req: CompanyCreate, sess: dict = Depends(require_admin)):
+    if sess["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Global admin required")
+    con = init_db(DB_PATH)
+    cur = con.execute("INSERT INTO companies (name, created_at) VALUES (?, ?)", (req.name, int(time.time())))
+    con.commit()
+    cid = cur.lastrowid
+    con.close()
+    return {"id": cid, "name": req.name}
+
+
+@app.get("/api/session/data/sqlite/datacenters")
+def list_datacenters(sess: dict = Depends(get_session)):
+    con = init_db(DB_PATH)
+    if sess["role"] == "admin":
+        rows = con.execute("SELECT id, company_id, name, location FROM datacenters").fetchall()
+    else:
+        rows = con.execute(
+            "SELECT id, company_id, name, location FROM datacenters WHERE company_id = ?",
+            (sess.get("company_id"),),
+        ).fetchall()
+    con.close()
+    return {str(r[0]): {"id": r[0], "company_id": r[1], "name": r[2], "location": r[3]} for r in rows}
+
+
+@app.post("/api/session/data/sqlite/datacenters")
+def create_datacenter(req: DatacenterCreate, sess: dict = Depends(require_admin)):
+    if sess["role"] == "company_admin" and req.company_id != sess.get("company_id"):
+        raise HTTPException(status_code=403, detail="Cannot create datacenter for another company")
+    con = init_db(DB_PATH)
+    cur = con.execute(
+        "INSERT INTO datacenters (company_id, name, location) VALUES (?, ?, ?)",
+        (req.company_id, req.name, req.location),
+    )
+    con.commit()
+    did = cur.lastrowid
+    con.close()
+    return {"id": did, "company_id": req.company_id, "name": req.name, "location": req.location}
 
 
 class UserCreate(BaseModel):
