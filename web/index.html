@@ -1,25 +1,96 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html>
 <head>
-  <meta charset="UTF-8" />
-  <title>Molcajete Client</title>
+  <meta charset="utf-8">
+  <title>Molcajete RDTP Binary Web Client</title>
+  <style>
+    body { margin: 0; background: #111; color: #eee; font-family: sans-serif; }
+    #bar { padding: 8px 12px; background: #1e1e1e; display: flex; gap: 12px; align-items: center; }
+    #screen { display: block; max-width: 100vw; max-height: calc(100vh - 44px); margin: auto; background: #000; }
+  </style>
 </head>
 <body>
-  <h1>Molcajete Web Client</h1>
-  <button id="connectBtn">Connect (RDP handshake)</button>
-  <pre id="log"></pre>
-  <script type="module">
-    import { MolcajeteClient } from './molcajete-client.js';
-    const log = (msg) => {
-      document.getElementById('log').textContent += msg + '\n';
+  <div id="bar">
+    <button id="connectBtn">Connect (RDTP Binary)</button>
+    <span id="status">Idle</span>
+  </div>
+  <canvas id="screen" width="1400" height="1050" tabindex="0"></canvas>
+  <script>
+    const statusEl = document.getElementById("status");
+    const canvas = document.getElementById("screen");
+    const ctx = canvas.getContext("2d");
+    let ws = null;
+
+    function encodeRdtpFrame(ftype, payload) {
+      const buf = new ArrayBuffer(10 + payload.length);
+      const v = new DataView(buf);
+      v.setUint8(0, 0x52); v.setUint8(1, 0x44); v.setUint8(2, 0x54); v.setUint8(3, 3);
+      v.setUint8(4, 3); v.setUint8(5, ftype);
+      v.setUint32(6, payload.length, true);
+      new Uint8Array(buf, 10).set(payload);
+      return buf;
+    }
+
+    document.getElementById("connectBtn").onclick = () => {
+      statusEl.textContent = "Connecting...";
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws-rdtp`);
+      ws.binaryType = "arraybuffer";
+      ws.onopen = () => { statusEl.textContent = "Connected (Binary RDTP)"; canvas.focus(); };
+      ws.onclose = () => { statusEl.textContent = "Disconnected"; };
+      ws.onmessage = async (ev) => {
+        const dv = new DataView(ev.data);
+        const x = dv.getUint16(0, true);
+        const y = dv.getUint16(2, true);
+        const mimeId = dv.getUint8(4);
+        const mime = mimeId === 0 ? "image/jpeg" : "image/png";
+        const blob = new Blob([new Uint8Array(ev.data, 5)], { type: mime });
+        const bmp = await createImageBitmap(blob);
+        ctx.drawImage(bmp, x, y);
+        bmp.close();
+      };
     };
-    document.getElementById('connectBtn').onclick = () => {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const client = new MolcajeteClient(`${proto}//${location.host}/websocket-tunnel`);
-      client.onInstruction = (inst) => log(`RECV: ${inst.opcode} ${JSON.stringify(inst.args)}`);
-      client.connect('rdp');
-      log('Connecting...');
-    };
+
+    function mapCoords(ev) {
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.max(0, Math.round((ev.clientX - rect.left) * (canvas.width / Math.max(1, rect.width))));
+      const y = Math.max(0, Math.round((ev.clientY - rect.top) * (canvas.height / Math.max(1, rect.height))));
+      return [x, y];
+    }
+    canvas.addEventListener("mousemove", (ev) => {
+      if (!ws || ws.readyState !== 1) return;
+      const [x, y] = mapCoords(ev);
+      const p = new Uint8Array(4);
+      const dv = new DataView(p.buffer);
+      dv.setUint16(0, x, true); dv.setUint16(2, y, true);
+      ws.send(encodeRdtpFrame(0x06, p));
+    });
+    function sendClick(ev, pressed) {
+      if (!ws || ws.readyState !== 1) return;
+      canvas.focus();
+      const [x, y] = mapCoords(ev);
+      const p = new Uint8Array(6);
+      const dv = new DataView(p.buffer);
+      dv.setUint16(0, x, true); dv.setUint16(2, y, true);
+      dv.setUint8(4, ev.button + 1); dv.setUint8(5, pressed ? 1 : 0);
+      ws.send(encodeRdtpFrame(0x07, p));
+    }
+    canvas.addEventListener("mousedown", (ev) => sendClick(ev, true));
+    canvas.addEventListener("mouseup", (ev) => sendClick(ev, false));
+
+    const SPECIAL = { Backspace:0xFF08, Tab:0xFF09, Enter:0xFF0D, Escape:0xFF1B, Delete:0xFFFF, Home:0xFF50, ArrowLeft:0xFF51, ArrowUp:0xFF52, ArrowRight:0xFF53, ArrowDown:0xFF54, End:0xFF57 };
+    function sendKey(ev, pressed) {
+      if (!ws || ws.readyState !== 1) return;
+      const ks = SPECIAL[ev.key] || (ev.key.length === 1 ? ev.key.charCodeAt(0) : 0);
+      if (!ks) return;
+      ev.preventDefault();
+      const p = new Uint8Array(3);
+      const dv = new DataView(p.buffer);
+      dv.setUint16(0, ks, true); dv.setUint8(2, pressed ? 1 : 0);
+      ws.send(encodeRdtpFrame(pressed ? 0x08 : 0x09, p));
+    }
+    canvas.addEventListener("keydown", (ev) => sendKey(ev, true));
+    canvas.addEventListener("keyup", (ev) => sendKey(ev, false));
   </script>
 </body>
 </html>
