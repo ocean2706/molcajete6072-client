@@ -11,6 +11,8 @@
 </head>
 <body>
   <div id="bar">
+    <input id="user" placeholder="username" style="width:110px">
+    <input id="pass" type="password" placeholder="password" style="width:110px">
     <button id="connectBtn">Connect (RDTP Binary)</button>
     <span id="status">Idle</span>
   </div>
@@ -31,7 +33,20 @@
       return buf;
     }
 
-    document.getElementById("connectBtn").onclick = () => {
+    document.getElementById("connectBtn").onclick = async () => {
+      const u = document.getElementById("user").value.trim();
+      const p = document.getElementById("pass").value;
+      if (u) {
+        statusEl.textContent = "Authenticating (idgate)...";
+        try {
+          const res = await fetch(`http://${location.hostname}:8081/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: u, password: p }),
+          });
+          if (!res.ok) { statusEl.textContent = "Auth failed"; return; }
+        } catch (_) { /* idgate optional in dev bypass mode */ }
+      }
       statusEl.textContent = "Connecting...";
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(`${proto}//${location.host}/ws-rdtp`);
